@@ -50,7 +50,7 @@ omitted, derive it (see Step 0).
 
   Then place the app in one of these classes (it determines the Python policy below):
   - **pure-Python** — reject *all* C++/binding scaffolding; keep the app's slimmed version.
-  - **C++ + bindings** — compiles C++ *and* generates Python bindings (has `module.cpp` /
+  - **C++ + bindings** (e.g. **h5**) — compiles C++ *and* generates Python bindings (has `module.cpp` /
     `module.toml` / `c2py_add_module` / a `python/<pkg>/` module). Adopt the clair/c2py
     machinery.
   - **C++ + converter-headers-only** (e.g. **nda**) — compiles C++, keeps a `PythonSupport`
@@ -75,8 +75,9 @@ dependency, so set `BR=<branch>` here and use it in Steps 1b/2/3:
 - **TRIQS-dependent** app → `unstable` (the classic skeleton, with `find_package(TRIQS)` +
   cpp2py).
 - **no-TRIQS, C++ + bindings** → `notriqs` (TRIQS removed, clair/c2py binding generation kept).
+  **h5 uses this** (it generates its `_h5py` module with `c2py_add_module`).
 - **no-TRIQS, C++ converter-headers-only or C++-only** → `cpp_only_notriqs` (TRIQS + Python
-  module generation both stripped). **nda, mpi, itertools, h5 all use this.**
+  module generation both stripped). **nda, mpi, itertools use this.**
 - **pure-Python** → `python_only` / `python_only_pip`.
 
 Confirm the branch exists (`git branch -r --list '*/<branch>'` after Step 1's fetch) and state
@@ -124,6 +125,52 @@ We must merge skeleton changes into a current branch, not a stale one.
   - `module.toml` / `c2py_add_module` / a `clair` CI step (cpp2py → clair/c2py bindings),
   - a new `doc/doxygen/**` tree (doxygen C++ API docs),
   - a toolchain bump in `build.yml` (e.g. `clang`→`clang-20` + `libclang-*-dev`).
+- **Check for a re-squashed skeleton.** If `git merge-base HEAD <remote>/$BR` prints nothing (and
+  the `HEAD...` diff above fails with `no merge base`), the skeleton history was squashed onto a
+  new root — do Step 2b before Step 3. First make sure `git replace -l` is empty: a leftover
+  replace ref fakes a merge base and hides this case.
+
+## Step 2b — Re-squashed skeleton: join the histories first (only if Step 2 found no merge base)
+
+At each release the skeleton squashes its history into a new parentless root commit
+(`Squash app4triqs/X.Y.x to reduce skeleton history when tracking`) and rebases all variant
+branches onto it. The new tip then shares no history with the app. Join old and new history
+with **three merges, each a real commit**:
+
+1. **Find the root and its twin in the old history.** The root's tree is identical to one commit
+   on the old release branch:
+   ```bash
+   ROOT=$(git rev-list --max-parents=0 <remote>/$BR)
+   git log -1 --format=%s $ROOT        # names the release line X.Y.x
+   OLD=$(git log --format='%H %T' <remote>/X.Y.x | grep "$(git rev-parse $ROOT^{tree})" | cut -d' ' -f1)
+   ```
+   If no commit matches, stop and ask the user which old commit the squash corresponds to.
+2. **Merge the old history up to the squash point.** This has a normal merge base and is small
+   (whatever the old line gained since the app's last skeleton merge); resolve as in Step 4.
+   ```bash
+   git merge $OLD -m "Merge app4triqs X.Y.x history up to its squash point into $BRANCH"
+   ```
+3. **Merge the squashed root with no content change** — its tree equals `$OLD`, which step 2
+   just integrated:
+   ```bash
+   git merge -s ours --allow-unrelated-histories $ROOT \
+     -m "Merge squashed app4triqs X.Y.x skeleton base into $BRANCH"
+   ```
+4. **Continue with Step 3.** The merge base is now `$ROOT`.
+
+**Do not** shortcut this with `git replace --graft` (the merge base then exists only in the local
+repo, so the pushed merge commit is not reproducible) or with a single
+`--allow-unrelated-histories` merge of the new tip (every file becomes an add/add conflict).
+
+**Expect a large conflict replay on variant branches.** `$ROOT` is the plain TRIQS + Python
+skeleton, so for `notriqs` / `cpp_only_notriqs` / `python_only*` the variant commits ("Make
+app4triqs not depend on triqs", "Create a C++-only version …") replay in full against an app that
+already applied them — dozens of conflicts, though little is genuinely new. To see the real
+outstanding change, diff the app's last merged skeleton tip against the new one:
+`git diff $(git rev-parse <last skeleton merge>^2) <remote>/$BR`. Resolve every replayed
+conflict in favor of the app and adopt only that net change.
+
+In Step 7, list all three merge commits.
 
 ## Step 3 — Merge
 
